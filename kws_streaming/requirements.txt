@@ -1,0 +1,6 @@
+tensorflow=2.12
+tensorflow_addons
+tensorflow_tensorflow_model_optimization
+numpy
+graphviz
+absl-py
