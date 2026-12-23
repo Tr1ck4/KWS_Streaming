@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>TFLite Model Upload</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      margin: 2rem;
+    }
+    input[type="file"] {
+      margin-bottom: 1rem;
+    }
+    button {
+      padding: 0.5rem 1rem;
+      font-size: 1rem;
+    }
+    #response {
+      margin-top: 1rem;
+      color: green;
+    }
+    .device-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+      gap: 1rem;
+      margin-top: 1rem;
+    }
+    .device-box {
+      border: 1px solid #ccc;
+      border-left: 5px solid var(--color);
+      background: #f9f9f9;
+      padding: 0.5rem;
+      font-family: monospace;
+      max-height: 300px;
+      overflow-y: hidden;
+    }
+    .log-entry {
+      margin-bottom: 0.5rem;
+      border-bottom: 1px dashed #ccc;
+      padding-bottom: 0.25rem;
+    }
+    .device-title {
+      font-weight: bold;
+      margin-bottom: 0.5rem;
+      color: var(--color);
+    }
+  </style>
+</head>
+<body>
+
+  <h2>Upload TFLite Model</h2>
+  <form id="uploadForm">
+    <input type="file" name="model" id="modelFile" accept=".bin" required />
+    <br />
+    <input type="text" name="version" id="versionName" required />
+    <input type="text" name="labels" id="labelsName" placeholder="e.g. yes,no,up,down" required />
+    <button type="submit">Upload</button>
+  </form>
+
+  <div id="response"></div>
+  <hr />
+
+  <h3>Device Logs</h3>
+  <label for="deviceIdFilter">Filter by Device ID:</label>
+  <input type="text" id="deviceIdFilter" placeholder="e.g., esp32-001" />
+  <button onclick="loadFilteredLogs()">Filter</button>
+  <button onclick="clearFilter()">Clear Filter</button>
+
+  <div class="device-grid" id="deviceGrid"></div>
+
+  <script>
+    let currentLabels = [];
+    let filterActive = false;
+
+    document.getElementById('uploadForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+
+      const fileInput = document.getElementById('modelFile');
+      const versionInput = document.getElementById('versionName');
+      const labelsInput = document.getElementById('labelsName');
+
+      const file = fileInput.files[0];
+      const version = versionInput.value.trim();
+      const rawLabels = labelsInput.value.trim();
+
+      if (!rawLabels) {
+        showError('❌ Please provide at least one label.');
+        return;
+      }
+
+      const labels = rawLabels.split(',').map(l => l.trim()).filter(l => l.length > 0);
+      if (labels.length === 0) {
+        showError('❌ Please provide at least one valid label.');
+        return;
+      }
+
+      const formData = new FormData();
+      formData.append('model', file);
+      formData.append('version', version);
+      formData.append('labels', JSON.stringify(labels));
+
+      const res = await fetch('http://localhost:3000/upload', {
+        method: 'POST',
+        body: formData
+      });
+
+      const data = await res.json();
+      if (res.ok) {
+        document.getElementById('response').innerText = `✅ Uploaded: ${data.filename}`;
+        document.getElementById('response').style.color = 'green';
+        await loadLabels();
+      } else {
+        showError(`❌ Error: ${data.message}`);
+      }
+    });
+
+    function showError(msg) {
+      const responseDiv = document.getElementById('response');
+      responseDiv.style.color = 'red';
+      responseDiv.innerText = msg;
+    }
+
+    async function loadLabels() {
+      try {
+        const res = await fetch('http://localhost:3000/labels');
+        if (!res.ok) throw new Error('Failed to fetch labels');
+        currentLabels = await res.json();
+      } catch (err) {
+        console.error(err);
+      }
+    }
+
+    async function loadFilteredLogs() {
+      const deviceId = document.getElementById('deviceIdFilter').value.trim();
+      if (!deviceId) {
+        filterActive = false;
+        return;
+      }
+
+      filterActive = true;
+      const url = `http://localhost:3000/logs?deviceId=${encodeURIComponent(deviceId)}`;
+      const res = await fetch(url);
+      const logs = await res.json();
+      displayLogs(logs);
+    }
+
+    function clearFilter() {
+      document.getElementById('deviceIdFilter').value = '';
+      filterActive = false;
+      loadAllLogs();
+    }
+
+    async function loadAllLogs() {
+      if (filterActive) return;
+      try {
+        const res = await fetch('http://localhost:3000/logs');
+        if (!res.ok) throw new Error('Failed to load logs');
+        const logs = await res.json();
+        displayLogs(logs);
+      } catch (err) {
+        console.error('Log load error:', err);
+      }
+    }
+
+
+    function displayLogs(logs) {
+      const grouped = {};
+      logs.slice(-500).forEach(log => {
+        if (!grouped[log.deviceId]) grouped[log.deviceId] = [];
+        grouped[log.deviceId].push(log);
+      });
+
+      const grid = document.getElementById('deviceGrid');
+      grid.innerHTML = '';
+
+      for (const [deviceId, deviceLogs] of Object.entries(grouped)) {
+        const deviceBox = document.createElement('div');
+        const color = stringToColor(deviceId);
+        deviceBox.className = 'device-box';
+        deviceBox.style.setProperty('--color', color);
+
+        const title = document.createElement('div');
+        title.className = 'device-title';
+        title.innerText = deviceId;
+        deviceBox.appendChild(title);
+
+        // Only keep the last 50 logs and reverse order (newest at top)
+        const latestLogs = deviceLogs.slice(-50).reverse();
+        latestLogs.forEach(log => {
+          let msg = log.message;
+          const match = msg.match(/Predicted label:\s*(\d+)/);
+          if (match) {
+            const idx = parseInt(match[1], 10);
+            const label = currentLabels[idx];
+            if (label) {
+              msg = msg.replace(/Predicted label:\s*\d+/, `Predicted label: ${label}`);
+            }
+          }
+
+          const logEntry = document.createElement('div');
+          logEntry.className = 'log-entry';
+          logEntry.innerHTML = `
+            <strong>[${new Date(log.timestamp).toLocaleTimeString()}]</strong>: ${msg}
+          `;
+          deviceBox.appendChild(logEntry);
+        });
+
+        grid.appendChild(deviceBox);
+      }
+    }
+
+    function stringToColor(str) {
+      let hash = 0;
+      for (let i = 0; i < str.length; i++) {
+        hash = str.charCodeAt(i) + ((hash << 5) - hash);
+      }
+      const c = (hash & 0x00FFFFFF).toString(16).toUpperCase();
+      return '#' + '00000'.substring(0, 6 - c.length) + c;
+    }
+
+    setInterval(loadAllLogs, 20);
+    loadAllLogs();
+  </script>
+
+</body>
+</html>
